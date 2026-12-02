@@ -523,13 +523,21 @@ impl ImeWindow {
     }
 
     fn edit_finish_composing_text(&mut self) -> Vec<TextInputAction> {
-        if let WindowPhase::Composing { mut base, comp } = std::mem::take(&mut self.phase) {
-            let a = clamp_char_boundary(&base.text, base.selection.start);
-            let b = clamp_char_boundary(&base.text, base.selection.end).max(a);
-            base.text.replace_range(a..b, &comp.text);
-            let end = a + comp.text.len();
-            base.selection = end..end;
-            self.phase = WindowPhase::Committed(base);
+        match std::mem::take(&mut self.phase) {
+            WindowPhase::Composing { mut base, comp } => {
+                let a = clamp_char_boundary(&base.text, base.selection.start);
+                let b = clamp_char_boundary(&base.text, base.selection.end).max(a);
+                base.text.replace_range(a..b, &comp.text);
+                let end = a + comp.text.len();
+                base.selection = end..end;
+                self.phase = WindowPhase::Committed(base);
+            }
+            // A window that was never composing keeps its anchor: the IME may follow
+            // `finishComposingText` with same-batch edits (Gboard's suggestion pick does
+            // setSelection/commitText) that read from it.
+            other => {
+                self.phase = other;
+            }
         }
         vec![TextInputAction::FinishCompositionFromIme]
     }

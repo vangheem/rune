@@ -1,24 +1,31 @@
 package dev.rune
 
 import android.os.Build
+import android.text.TextUtils
 import android.view.KeyEvent
-import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.CompletionInfo
+import android.view.inputmethod.CorrectionInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.SurroundingText
 
 /**
- * [android.view.inputmethod.InputConnection] bridging Android soft keyboards (IME) to [RuneView].
+ * [InputConnection] bridging Android soft keyboards (IME) to [RuneView].
  *
- * Runs in dummy mode (fullEditor = false) so Rune's Rust TextEdit remains the sole source of
- * truth while text queries (getTextBeforeCursor, getTextAfterCursor, getSelectedText,
- * getExtractedText, getSurroundingText) read from the focused paragraph window in UTF-16
- * offsets that never split a surrogate pair, and edit/recomposition methods forward synchronously
- * on the UI thread in event order.
+ * Implements [InputConnection] directly, without `BaseInputConnection`'s dummy-mode machinery:
+ * dummy mode makes Gboard treat the editor as non-composing (letters arrive as direct
+ * `commitText` with no composing span, the suggestion strip is inert, and tapped corrections
+ * are swallowed). Rune's Rust TextEdit remains the sole source of truth while text queries
+ * (getTextBeforeCursor, getTextAfterCursor, getSelectedText, getExtractedText,
+ * getSurroundingText) read from the focused paragraph window in UTF-16 offsets that never
+ * split a surrogate pair, and edit/recomposition methods forward synchronously on the UI
+ * thread in event order.
  */
 internal class RuneInputConnection(
     private val view: RuneView,
-) : BaseInputConnection(view, false) {
+) : InputConnection {
 
     private var batchDepth: Int = 0
 
@@ -86,6 +93,22 @@ internal class RuneInputConnection(
         )
     }
 
+    /**
+     * Sentence-start heuristic: caps at the start of the field, after a newline, or after a
+     * sentence-ending period, so keyboards auto-capitalize like they do in framework editors.
+     */
+    override fun getCursorCapsMode(reqModes: Int): Int {
+        val before = view.onImeGetTextBeforeCursor(4) ?: ""
+        val atSentenceStart = before.isEmpty() || before.endsWith("\n") ||
+            before.endsWith(". ") || before.endsWith(".")
+        val mode = if (atSentenceStart) {
+            TextUtils.CAP_MODE_CHARACTERS or TextUtils.CAP_MODE_WORDS or TextUtils.CAP_MODE_SENTENCES
+        } else {
+            0
+        }
+        return mode and reqModes
+    }
+
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         view.onImeCommitText(text?.toString() ?: "")
         return true
@@ -122,18 +145,61 @@ internal class RuneInputConnection(
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean {
-        if (view.onImeKeyEvent(event)) {
-            return true
-        }
-        return super.sendKeyEvent(event)
+        return view.onImeKeyEvent(event)
     }
 
     override fun performEditorAction(editorAction: Int): Boolean {
         return view.onImeEditorAction(editorAction)
     }
 
+    /**
+     * The IME commits the corrected text itself right after this call; the correction only asks
+     * the editor to flash it. Inserting here would duplicate the text.
+     */
+    override fun commitCorrection(info: CorrectionInfo?): Boolean {
+        return true
+    }
+
+    override fun commitCompletion(text: CompletionInfo?): Boolean {
+        val s = text?.text?.toString() ?: return false
+        view.onImeCommitText(s)
+        return true
+    }
+
+    override fun clearMetaKeyStates(states: Int): Boolean {
+        return true
+    }
+
+    override fun performContextMenuAction(id: Int): Boolean {
+        return false
+    }
+
+    override fun performPrivateCommand(action: String?, data: android.os.Bundle?): Boolean {
+        return false
+    }
+
+    override fun commitContent(
+        inputContentInfo: InputContentInfo,
+        flags: Int,
+        opts: android.os.Bundle?,
+    ): Boolean {
+        return false
+    }
+
+    /** Rune reports selection changes through `updateSelection`, not cursor-anchor events. */
+    override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+        return false
+    }
+
+    override fun getHandler(): android.os.Handler? {
+        return view.handler
+    }
+
+    override fun reportFullscreenMode(fullscreen: Boolean): Boolean {
+        return false
+    }
+
     override fun closeConnection() {
         batchDepth = 0
-        super.closeConnection()
     }
 }
